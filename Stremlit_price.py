@@ -1,14 +1,70 @@
 import streamlit as st
 import pandas as pd
-import joblib
+import numpy as np
+from pathlib import Path
+
+from sklearn.model_selection import train_test_split
+from sklearn.linear_model import LinearRegression
+from sklearn.tree import DecisionTreeRegressor
+from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+
+BASE_DIR = Path(__file__).resolve().parent
 
 
 # -----------------------------
-# Load Model
+# Build Model
 # -----------------------------
+# house_price_model.pkl, model_columns.pkl and model_results.csv were never
+# committed, so everything is rebuilt here from train.csv, using the same
+# cleaning, the same 80/20 split and the same models and settings as the
+# notebook. The metrics shown below are computed on that same test split.
 
-model = joblib.load("house_price_model.pkl")
-model_columns = joblib.load("model_columns.pkl")
+@st.cache_resource
+def build_model():
+    df = pd.read_csv(BASE_DIR / "train.csv")
+    df = df.drop("Id", axis=1, errors="ignore")
+
+    missing_percent = (df.isnull().sum() / len(df)) * 100
+    df = df.drop(columns=missing_percent[missing_percent > 40].index)
+
+    numeric_columns = df.select_dtypes(include=["int64", "float64"]).columns
+    categorical_columns = df.select_dtypes(include=["object"]).columns
+
+    for col in numeric_columns:
+        df[col] = df[col].fillna(df[col].median())
+    for col in categorical_columns:
+        df[col] = df[col].fillna(df[col].mode()[0])
+
+    X = df.drop("SalePrice", axis=1)
+    y = df["SalePrice"]
+    X = pd.get_dummies(X, drop_first=True)
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=42
+    )
+
+    models = {
+        "Linear Regression": LinearRegression(),
+        "Decision Tree": DecisionTreeRegressor(random_state=42),
+        "Random Forest": RandomForestRegressor(n_estimators=200, random_state=42),
+        "Gradient Boosting": GradientBoostingRegressor(random_state=42),
+    }
+
+    rows = []
+    for name, candidate in models.items():
+        candidate.fit(X_train, y_train)
+        predictions = candidate.predict(X_test)
+        rows.append({
+            "Model": name,
+            "MAE": mean_absolute_error(y_test, predictions),
+            "RMSE": np.sqrt(mean_squared_error(y_test, predictions)),
+            "R2 Score": r2_score(y_test, predictions),
+        })
+
+    results = pd.DataFrame(rows)
+    best_name = results.sort_values("R2 Score", ascending=False).iloc[0]["Model"]
+    return models[best_name], X.columns.tolist(), results
 
 
 # -----------------------------
@@ -31,7 +87,7 @@ st.write(
 # Model Information
 # -----------------------------
 
-results = pd.read_csv("model_results.csv")
+model, model_columns, results = build_model()
 
 best_result = results.sort_values(
     "R2 Score",
